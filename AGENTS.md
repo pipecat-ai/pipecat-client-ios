@@ -4,7 +4,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Repository
 
-Swift package `PipecatClientIOS`, the iOS client SDK for [Pipecat](https://github.com/pipecat-ai/pipecat): the client side of the RTVI protocol the Pipecat server speaks. It's distributed with Swift Package Manager and CocoaPods (`PipecatClientIOS.podspec`).
+Swift package `PipecatClientIOS`, the iOS client SDK for [Pipecat](https://github.com/pipecat-ai/pipecat): the client side of the RTVI protocol the Pipecat server speaks. It's distributed with Swift Package Manager.
 
 Concrete transports (Daily, SmallWebRTC, Gemini Live, OpenAI Realtime) are **not** in this repo; each lives in its own `pipecat-client-ios-*` repo and implements the `Transport` protocol from this package. A change to `Transport` reaches them only once this package is released.
 
@@ -38,7 +38,8 @@ swift-format lint <files>
 
 - Commit messages are plain sentences ending with a period, not Conventional Commits.
 - `CHANGELOG.md` has an entry per release, with `### Added`, `### Changed`, `### Deprecated`, `### Removed` and `### Fixed` sections. Add changes under `# Unreleased`; a breaking change is marked ⚠️ and says what an app changes.
-- A release sets `PipecatClient.libraryVersion` in `PipecatClientVersion.swift` and `s.version` in the podspec to the same version, and dates the changelog entry.
+- Releases are automated by `.github/workflows/release.yml` with `scripts/release.py`, which is the same in each transport's repo (keep the copies in sync). It keeps a `release/next` pull request with the next release: the `# Unreleased` entry dated, `PipecatClient.libraryVersion` and the README's `from:` set to the version `release.py next` chooses (minor for Added, Changed, Deprecated or Removed changes, patch otherwise). Merging it tags the version and publishes its GitHub release. A transport's workflow also picks up a new client release within the hour, in the same pull request. Label the pull request `release:manual` to edit it by hand, such as for a major version.
+- CI (`.github/workflows/ci.yml`) fails a pull request that changes `Sources/` without changing `CHANGELOG.md`, unless it's labeled `no-changelog`.
 
 ## Architecture
 

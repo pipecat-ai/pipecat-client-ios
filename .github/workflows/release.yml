@@ -1,0 +1,147 @@
+name: Release
+
+# KEEP IN SYNC: this file is the same in pipecat-ai/pipecat-client-ios and in
+# each pipecat-ai/pipecat-client-ios-* transport; apply fixes to every copy.
+#
+# Releases the package with scripts/release.py:
+#
+#   - publish: when main's changelog has a newest version without a tag, tags
+#     it and publishes its GitHub release, with its changelog entry as notes.
+#     Merging the release pull request is what brings that version.
+#   - release pull request: keeps a `release/next` pull request with the next
+#     release: the `# Unreleased` changes, and in a transport a newer client
+#     to depend on, which the hourly run picks up. `release.py next` chooses
+#     the version. It's rebuilt from main on each run; add the
+#     `release:manual` label to edit it by hand, and the workflow leaves it
+#     alone.
+#
+# A pull request opened with GITHUB_TOKEN doesn't start workflows, so this
+# dispatches ci.yml on the release branch, whose checks then show on the pull
+# request.
+
+on:
+  push:
+    branches:
+      - main
+  # Picks up a new client release in a transport, and keeps the release pull
+  # request's date current.
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag and publish a new version
+        run: |
+          version=$(python3 scripts/release.py version)
+          if git ls-remote --exit-code --tags origin "refs/tags/$version" > /dev/null; then
+            echo "$version is already released."
+            exit 0
+          fi
+          python3 scripts/release.py check
+          python3 scripts/release.py notes "$version" > "$RUNNER_TEMP/notes.md"
+          gh release create "$version" --target "$GITHUB_SHA" --title "$version" --notes-file "$RUNNER_TEMP/notes.md"
+
+  plan:
+    needs: publish
+    # After publishing, so the release pull request starts from the new version.
+    if: ${{ !cancelled() && needs.publish.result != 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      client: ${{ steps.plan.outputs.client }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Choose the next release
+        id: plan
+        run: |
+          manual=$(gh pr list --head release/next --state open --label release:manual --json number --jq length)
+          if [ "$manual" != "0" ]; then
+            echo "The release pull request is labeled release:manual; leaving it alone."
+            exit 0
+          fi
+          client=""
+          if [ ! -f Sources/PipecatClientIOS/PipecatClientVersion.swift ]; then
+            client=$(python3 scripts/release.py client-update)
+          fi
+          version=$(python3 scripts/release.py next ${client:+--client "$client"})
+          echo "Next release: ${version:-none}${client:+, with PipecatClientIOS $client}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "client=$client" >> "$GITHUB_OUTPUT"
+
+  release-pull-request:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.version != '' }}
+    # Updating a transport's client re-resolves Package.resolved, whose iOS packages SwiftPM resolves on macOS.
+    runs-on: ${{ needs.plan.outputs.client != '' && 'macos-15' || 'ubuntu-latest' }}
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      CLIENT: ${{ needs.plan.outputs.client }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Update the release pull request
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B release/next
+          python3 scripts/release.py prepare "$VERSION" ${CLIENT:+--client "$CLIENT"}
+          name=$(python3 scripts/release.py name)
+          title="Preparing $name for the $VERSION release."
+          git add -A
+          git commit -q -m "$title"
+
+          if git fetch -q origin release/next 2> /dev/null && git diff --quiet FETCH_HEAD HEAD; then
+            echo "release/next already holds this release."
+          else
+            git push -f origin release/next
+            pushed=true
+          fi
+
+          {
+            echo "This pull request releases $name $VERSION. Merging it tags $VERSION and publishes its GitHub release with the notes below."
+            echo
+            echo "The Release workflow keeps it up to date with \`main\`, rebuilding it on each run. To change it by hand, such as to release another version, add the \`release:manual\` label first."
+            echo
+            echo "## Release notes"
+            echo
+            python3 scripts/release.py notes "$VERSION"
+          } > "$RUNNER_TEMP/body.md"
+          number=$(gh pr list --head release/next --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head release/next --title "$title" --body-file "$RUNNER_TEMP/body.md"
+            pushed=true
+          fi
+          if [ "${pushed:-}" = true ]; then
+            gh workflow run ci.yml --ref release/next
+          fi

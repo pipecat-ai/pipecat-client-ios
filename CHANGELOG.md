@@ -29,6 +29,7 @@
 
 ### Removed
 
+- ⚠️ The SDK is no longer published to CocoaPods, whose trunk is now read-only: 1.3.0 is the last version there. Add it with Swift Package Manager instead.
 - Removed `LLMFunctionCallResult`, which apps couldn't create.
 
 ### Fixed
