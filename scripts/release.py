@@ -8,34 +8,41 @@
 # each pipecat-ai/pipecat-client-ios-* transport; apply fixes to every copy.
 #
 
-"""Prepares and checks a release of the Pipecat iOS client or one of its transports.
+"""Release helpers for the Pipecat iOS client and its transports, around release-please.
 
-The script tells which it's in by `PipecatClientVersion.swift`, which only the
-client has. A release's version is the newest dated entry of `CHANGELOG.md`;
-the README's `from:` and, in the client, `PipecatClient.libraryVersion` agree
-with it. Changes waiting for a release are under `# Unreleased`.
+release-please (`.github/workflows/release-please.yml`) chooses each release's
+version from the Conventional Commits since the last one, keeps a release pull
+request, and tags and publishes the release when it merges. It sets the version
+in `.release-please-manifest.json`, the README and, in the client,
+`PipecatClient.libraryVersion`. The changelog stays hand-written: changes are
+listed under `# Unreleased` as they're made, and `curate` dates that entry on
+the release pull request and makes it the release's notes.
 
-    python3 scripts/release.py next [--client <version>]
-        Prints the version the next release takes, or nothing when there's
-        nothing to release. Changes under Added, Changed, Deprecated or Removed
-        make a minor release, others a patch one. In a transport, `--client`
-        is a newer client to depend on: the release is then at least the
-        client's version, so transports keep the client's major and minor.
+The script tells the client from a transport by `PipecatClientVersion.swift`,
+which only the client has.
+
+    python3 scripts/release.py curate <version> --body <file> --out <file> [--date <YYYY-MM-DD>]
+        On the release pull request's branch: dates the `# Unreleased` entry as
+        the version, and writes the pull request's description, read from
+        --body, to --out with that entry as its notes, keeping the structure
+        release-please reads back when it publishes the release.
     python3 scripts/release.py client-update
         In a transport, prints the newest released client version when it's
         newer than the one Package.swift requires; otherwise nothing.
-    python3 scripts/release.py prepare <version> [--client <version>] [--date <YYYY-MM-DD>]
-        Dates the `# Unreleased` entry as the version and sets the version
-        everywhere else. In a transport, `--client` moves the PipecatClientIOS
-        dependency to that client version, pins it in Package.resolved and
-        notes the update in the changelog, creating the entry when there's no
-        `# Unreleased` one.
+    python3 scripts/release.py update-client <version>
+        In a transport, moves the PipecatClientIOS dependency to a released
+        client version: Package.swift, Package.resolved, and a line under
+        `# Unreleased`.
+    python3 scripts/release.py release-as <client version>
+        In a transport, prints the client version when it's newer than the
+        transport's, the version a release with it takes; otherwise nothing.
     python3 scripts/release.py check
-        Fails when the version isn't the same everywhere.
+        Fails when the version differs between the changelog's newest release,
+        the manifest, the README and, in the client, libraryVersion.
     python3 scripts/release.py version
-        Prints the newest released version.
+        Prints the released version, from the manifest.
     python3 scripts/release.py notes [<version>]
-        Prints a version's changelog entry, for its GitHub release.
+        Prints a version's changelog entry.
     python3 scripts/release.py name
         Prints the package's name.
     python3 scripts/release.py verify [--client <path>]
@@ -44,10 +51,6 @@ with it. Changes waiting for a release are under `# Unreleased`.
         transport, `--client` builds it against a pipecat-client-ios checkout,
         such as the client's release pull request, instead of the released
         client; Package.swift is changed for the build and restored after it.
-
-`.github/workflows/release.yml` runs these: it keeps a `release/next` pull
-request with the next release, and tags and publishes each version that
-reaches `main`.
 
 It runs on the Python that ships with Xcode's command line tools, 3.9.
 """
@@ -70,11 +73,10 @@ ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
 README = ROOT / "README.md"
 PACKAGE = ROOT / "Package.swift"
+MANIFEST = ROOT / ".release-please-manifest.json"
 CLIENT_VERSION_FILE = ROOT / "Sources" / "PipecatClientIOS" / "PipecatClientVersion.swift"
 CLIENT_REPOSITORY = "https://github.com/pipecat-ai/pipecat-client-ios"
 SECTIONS = ["Added", "Changed", "Deprecated", "Removed", "Fixed"]
-# Sections of an entry that make its release a minor one; any other change makes a patch one.
-MINOR_SECTIONS = {"Added", "Changed", "Deprecated", "Removed"}
 
 VERSION = r"\d+\.\d+\.\d+"
 # A changelog entry's heading: `# Unreleased`, or `# 1.4.0 — 2026-12-01` (older ones use a hyphen).
@@ -93,11 +95,6 @@ def parse(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
-def bump(version: str, minor: bool) -> str:
-    major, minor_number, patch = parse(version)
-    return f"{major}.{minor_number + 1}.0" if minor else f"{major}.{minor_number}.{patch + 1}"
-
-
 def name() -> str:
     match = re.search(r'^\s*name: "([^"]+)"', PACKAGE.read_text(), re.MULTILINE)
     if not match:
@@ -113,6 +110,13 @@ def repository() -> str:
     return match.group(1)
 
 
+def manifest_version() -> str:
+    try:
+        return json.loads(MANIFEST.read_text())["."]
+    except (OSError, ValueError, KeyError) as error:
+        raise ReleaseError(f"{MANIFEST.name} has no version for `.`: {error}") from error
+
+
 def entries(text: str) -> list[tuple[str | None, int, int]]:
     """The changelog's entries, newest first: each one's version (None when unreleased), start and end."""
     matches = list(ENTRY.finditer(text))
@@ -122,14 +126,9 @@ def entries(text: str) -> list[tuple[str | None, int, int]]:
     ]
 
 
-def unreleased() -> str | None:
-    """The body of the `# Unreleased` entry, when it has any changes."""
-    text = CHANGELOG.read_text()
-    found = entries(text)
-    if not found or found[0][0] is not None:
-        return None
-    body = text[found[0][1] : found[0][2]].split("\n", 1)[1] if "\n" in text[found[0][1] : found[0][2]] else ""
-    return body if re.search(r"^\s*[-*] \S", body, re.MULTILINE) else None
+def entry_body(text: str, start: int, end: int) -> str:
+    entry = text[start:end]
+    return entry.split("\n", 1)[1] if "\n" in entry else ""
 
 
 def released_version() -> str:
@@ -175,25 +174,18 @@ def client_update() -> str | None:
     return newest if parse(newest) > parse(required_client()) else None
 
 
-def next_version(client: str | None) -> str | None:
-    if client and is_client():
-        raise ReleaseError("--client is for a transport")
-    body = unreleased()
-    if body is None and client is None:
-        return None
-    sections = set(re.findall(r"^### (\w+)", body or "", re.MULTILINE))
-    version = bump(released_version(), minor=bool(sections & MINOR_SECTIONS))
-    if client and parse(client) > parse(version):
-        version = client
-    return version
+def release_as(client: str) -> str | None:
+    """The version a transport's release with a client takes when the client is ahead: the client's own."""
+    if is_client():
+        raise ReleaseError("release-as is for a transport")
+    return client if parse(client) > parse(manifest_version()) else None
 
 
 def notes(version: str) -> str:
     text = CHANGELOG.read_text()
     for entry_version, start, end in entries(text):
         if entry_version == version:
-            body = text[start:end].split("\n", 1)[1] if "\n" in text[start:end] else ""
-            return body.strip() + "\n"
+            return entry_body(text, start, end).strip() + "\n"
     raise ReleaseError(f"CHANGELOG.md has no {version} entry")
 
 
@@ -243,56 +235,42 @@ def add_to_section(entry: str, section: str, line: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def prepare(version: str, client: str | None, date: str):
-    if not re.fullmatch(VERSION, version):
-        raise ReleaseError(f"{version} isn't a version such as 1.4.0")
-    if client and is_client():
-        raise ReleaseError("--client is for a transport")
-    if client and not re.fullmatch(VERSION, client):
-        raise ReleaseError(f"{client} isn't a version such as 1.4.0")
-    previous = released_version()
-    if parse(version) <= parse(previous):
-        raise ReleaseError(f"{version} isn't newer than the released {previous}")
+def write_entry(text: str, start: int, end: int, entry: str) -> str:
+    return text[:start] + entry.rstrip("\n") + "\n\n" + text[end:].lstrip("\n")
 
-    text = CHANGELOG.read_text()
-    found = entries(text)
-    heading = f"# {version} — {date}"
-    if found and found[0][0] is None:
-        _, start, end = found[0]
-        entry = heading + "\n" + text[start:end].split("\n", 1)[1]
-    elif client:
-        start = end = found[0][1] if found else 0
-        entry = heading + "\n"
-    else:
-        raise ReleaseError("CHANGELOG.md has no `# Unreleased` entry to release")
-    if client:
-        client_entry = client_heading(client)
-        if not client_entry:
-            raise ReleaseError(f"pipecat-client-ios's CHANGELOG.md on main has no {client} entry: release it first")
-        link = f"{CLIENT_REPOSITORY}/blob/main/CHANGELOG.md#{anchor(client_entry)}"
-        entry = add_to_section(entry, "Changed", f"- Updated the `PipecatClientIOS` dependency to [{client}]({link}).")
-    CHANGELOG.write_text(text[:start] + entry.rstrip("\n") + "\n\n" + text[end:].lstrip("\n"))
+
+def update_client(client: str):
+    """Moves a transport's PipecatClientIOS dependency to a released client version."""
+    if is_client():
+        raise ReleaseError("update-client is for a transport")
+    if not re.fullmatch(VERSION, client):
+        raise ReleaseError(f"{client} isn't a version such as 1.4.0")
+    if parse(client) <= parse(required_client()):
+        raise ReleaseError(f"Package.swift already requires PipecatClientIOS {required_client()}")
+    client_entry = client_heading(client)
+    if not client_entry:
+        raise ReleaseError(f"pipecat-client-ios's CHANGELOG.md on main has no {client} entry: release it first")
 
     replace_once(
-        README,
-        rf'(\.package\(url: "{re.escape(repository())}(?:\.git)?", from: ")({VERSION})(")',
-        rf"\g<1>{version}\g<3>",
-        "The package's `from:` version",
+        PACKAGE,
+        rf'^(\s*\.package\(url: "{re.escape(CLIENT_REPOSITORY)}(?:\.git)?", from: ")({VERSION})(")',
+        rf"\g<1>{client}\g<3>",
+        "The PipecatClientIOS dependency",
     )
-    if is_client():
-        replace_once(
-            CLIENT_VERSION_FILE, rf'(libraryVersion = ")({VERSION})(")', rf"\g<1>{version}\g<3>", "libraryVersion"
-        )
-    if client:
-        replace_once(
-            PACKAGE,
-            rf'^(\s*\.package\(url: "{re.escape(CLIENT_REPOSITORY)}(?:\.git)?", from: ")({VERSION})(")',
-            rf"\g<1>{client}\g<3>",
-            "The PipecatClientIOS dependency",
-        )
-        pin_client(client)
-    check(quiet=True)
-    print(f"Prepared {name()} {version}" + (f" with PipecatClientIOS {client}" if client else ""))
+    pin_client(client)
+
+    link = f"{CLIENT_REPOSITORY}/blob/main/CHANGELOG.md#{anchor(client_entry)}"
+    line = f"- Updated the `PipecatClientIOS` dependency to [{client}]({link})."
+    text = CHANGELOG.read_text()
+    found = entries(text)
+    if found and found[0][0] is None:
+        _, start, end = found[0]
+        entry = text[start:end]
+    else:
+        start = end = found[0][1] if found else 0
+        entry = "# Unreleased\n"
+    CHANGELOG.write_text(write_entry(text, start, end, add_to_section(entry, "Changed", line)))
+    print(f"{name()} now depends on PipecatClientIOS {client}")
 
 
 def pin_client(client: str):
@@ -314,7 +292,8 @@ def pin_client(client: str):
     # An annotated tag's commit is its peeled ref.
     revision = refs.get(f"refs/tags/{client}^{{}}") or refs.get(f"refs/tags/{client}")
     if result.returncode != 0 or not revision:
-        raise ReleaseError(f"No {client} tag in {CLIENT_REPOSITORY}" + (f": {result.stderr.strip()}" if result.stderr.strip() else ""))
+        error = result.stderr.strip()
+        raise ReleaseError(f"No {client} tag in {CLIENT_REPOSITORY}" + (f": {error}" if error else ""))
 
     text = path.read_text()
     location = re.search(rf'"{re.escape(CLIENT_REPOSITORY)}(?:\.git)?"', text)
@@ -328,6 +307,51 @@ def pin_client(client: str):
         raise ReleaseError("Package.resolved's PipecatClientIOS pin has no revision and version")
     pinned = f"{match.group(1)}{revision}{match.group(2)}{client}{match.group(3)}"
     path.write_text(text[: match.start()] + pinned + text[match.end() :])
+
+
+def curate(version: str, date: str, body: Path, out: Path):
+    """Dates the changelog for a release, and makes its entry the release pull request's notes.
+
+    release-please reads a merged release pull request's description back to
+    publish the release: the notes are between its first and last `---` lines,
+    under the version's heading. The description keeps that structure, with the
+    changelog's entry in place of the notes release-please generated.
+    """
+    if not re.fullmatch(VERSION, version):
+        raise ReleaseError(f"{version} isn't a version such as 1.4.0")
+    lines = body.read_text().replace("\r\n", "\n").strip().split("\n")
+    if "---" not in lines:
+        raise ReleaseError("The release pull request's description has no `---` around its notes")
+    first = lines.index("---")
+    last = len(lines) - 1 - lines[::-1].index("---")
+    if last == first:
+        last = len(lines)
+    generated = lines[first + 1 : last]
+    heading_index = next(
+        (index for index, line in enumerate(generated) if re.match(rf"^#{{2,3}} \[?{re.escape(version)}\b", line)), None
+    )
+    if heading_index is None:
+        raise ReleaseError(f"The release pull request's notes have no heading for {version}")
+    heading = generated[heading_index]
+
+    text = CHANGELOG.read_text()
+    found = entries(text)
+    dated = f"# {version} — {date}\n"
+    if found and found[0][0] is None:
+        _, start, end = found[0]
+        CHANGELOG.write_text(write_entry(text, start, end, dated + entry_body(text, start, end)))
+    elif not any(entry_version == version for entry_version, _, _ in found):
+        # Nothing was listed under `# Unreleased`: the notes release-please generated are the entry.
+        generated_notes = "\n".join(generated[heading_index + 1 :]).strip()
+        start = found[0][1] if found else 0
+        CHANGELOG.write_text(write_entry(text, start, start, dated + "\n" + generated_notes + "\n"))
+
+    # A `---` line in the notes would end them early when release-please reads them back.
+    entry = re.sub(r"^(\s*)-{3,}\s*$", lambda match: match.group(1) + "\\---", notes(version), flags=re.MULTILINE)
+    header = "\n".join(lines[:first]).strip()
+    footer = "\n".join(lines[last + 1 :]).strip()
+    out.write_text(f"{header}\n---\n\n\n{heading}\n\n{entry.strip()}\n\n---\n{footer}\n")
+    print(f"Curated {name()} {version}")
 
 
 def has_tests() -> bool:
@@ -424,9 +448,11 @@ def verify(client: str | None):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def check(quiet: bool = False):
+def check():
     version = released_version()
     problems = []
+    if manifest_version() != version:
+        problems.append(f"{MANIFEST.name} has {manifest_version()}")
     readme = re.search(rf'\.package\(url: "{re.escape(repository())}(?:\.git)?", from: "({VERSION})"', README.read_text())
     if not readme or readme.group(1) != version:
         problems.append(f"README.md's `from:` is {readme.group(1) if readme else 'missing'}")
@@ -440,20 +466,22 @@ def check(quiet: bool = False):
         problems.append(f"{podspec.name} is left, though the package isn't published to CocoaPods")
     if problems:
         raise ReleaseError(f"The changelog's newest release is {version}, but " + "; ".join(problems))
-    if not quiet:
-        print(f"{name()} {version} is consistent")
+    print(f"{name()} {version} is consistent")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    next_command = commands.add_parser("next")
-    next_command.add_argument("--client")
+    curate_command = commands.add_parser("curate")
+    curate_command.add_argument("version")
+    curate_command.add_argument("--body", required=True, type=Path)
+    curate_command.add_argument("--out", required=True, type=Path)
+    curate_command.add_argument("--date", default=datetime.date.today().isoformat())
     commands.add_parser("client-update")
-    prepare_command = commands.add_parser("prepare")
-    prepare_command.add_argument("version")
-    prepare_command.add_argument("--client")
-    prepare_command.add_argument("--date", default=datetime.date.today().isoformat())
+    update_command = commands.add_parser("update-client")
+    update_command.add_argument("version")
+    release_as_command = commands.add_parser("release-as")
+    release_as_command.add_argument("client")
     commands.add_parser("check")
     commands.add_parser("version")
     notes_command = commands.add_parser("notes")
@@ -464,16 +492,18 @@ def main():
     args = parser.parse_args()
 
     try:
-        if args.command == "next":
-            print(next_version(args.client) or "")
+        if args.command == "curate":
+            curate(args.version, args.date, args.body, args.out)
         elif args.command == "client-update":
             print(client_update() or "")
-        elif args.command == "prepare":
-            prepare(args.version, args.client, args.date)
+        elif args.command == "update-client":
+            update_client(args.version)
+        elif args.command == "release-as":
+            print(release_as(args.client) or "")
         elif args.command == "check":
             check()
         elif args.command == "version":
-            print(released_version())
+            print(manifest_version())
         elif args.command == "notes":
             print(notes(args.version or released_version()), end="")
         elif args.command == "name":

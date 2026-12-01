@@ -1,0 +1,89 @@
+name: Release Please
+
+# KEEP IN SYNC: this file is the same in pipecat-ai/pipecat-client-ios and in
+# each pipecat-ai/pipecat-client-ios-* transport; apply fixes to every copy.
+#
+# release-please keeps a release pull request with the next version, from the
+# Conventional Commits since the last release, and when it merges, tags the
+# version and publishes its GitHub release (see RELEASE.md). It sets the
+# version in .release-please-manifest.json, version.txt, the README and, in the
+# client, libraryVersion.
+#
+# The changelog is hand-written, so release-please doesn't write it: after each
+# run, the curate job dates the `# Unreleased` entry on the release branch and
+# makes it the pull request's notes, which release-please publishes. It reapplies
+# this every run, as release-please force-pushes its branch.
+#
+# A pull request opened with GITHUB_TOKEN doesn't start workflows, so curate
+# dispatches ci.yml on the release branch, whose checks then show on it.
+
+on:
+  push:
+    branches:
+      - main
+  # Re-curates the release pull request, such as after editing the changelog on main.
+  workflow_dispatch:
+
+# Two quick pushes would otherwise race: one run's curate push can be rejected
+# after the other run force-pushes the release branch.
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  curate:
+    needs: release-please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Date the changelog on the release pull request
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Listed here rather than from release-please's outputs, which leave out a pull request it found up to date.
+          gh pr list --label "autorelease: pending" --state open --json number,headRefName,title \
+            --jq '.[] | [.number, .headRefName, .title] | @tsv' |
+          while IFS=$'\t' read -r number branch title; do
+            echo "::group::Curating #$number ($title)"
+            version=$(printf '%s\n' "$title" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -n 1)
+            git fetch -q origin "$branch"
+            git checkout -q -B "$branch" "origin/$branch"
+            gh pr view "$number" --json body --jq .body > "$RUNNER_TEMP/body.md"
+            python3 scripts/release.py curate "$version" --body "$RUNNER_TEMP/body.md" --out "$RUNNER_TEMP/curated.md"
+            python3 scripts/release.py check
+
+            changed=false
+            if ! git diff --quiet; then
+              git commit -q -am "chore: date the changelog for $version"
+              git push -q origin "HEAD:$branch"
+              changed=true
+            fi
+            if ! diff -q <(tr -d '\r' < "$RUNNER_TEMP/body.md" | sed -e 's/[[:space:]]*$//') \
+                         <(sed -e 's/[[:space:]]*$//' "$RUNNER_TEMP/curated.md") > /dev/null; then
+              gh pr edit "$number" --body-file "$RUNNER_TEMP/curated.md"
+            fi
+            if [ "$changed" = true ]; then
+              gh workflow run ci.yml --ref "$branch"
+            fi
+            echo "::endgroup::"
+          done

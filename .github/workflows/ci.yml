@@ -6,7 +6,7 @@ on:
   push:
     branches:
       - main
-  # The Release workflow runs it on the release pull request's branch.
+  # Release Please and Follow Client run it on the pull requests they open, which don't start workflows.
   workflow_dispatch:
 
 concurrency:
@@ -33,7 +33,7 @@ jobs:
       - name: Check the changelog
         if: >-
           github.event_name == 'pull_request' &&
-          github.head_ref != 'release/next' &&
+          !startsWith(github.head_ref, 'release-please--') &&
           !contains(github.event.pull_request.labels.*.name, 'no-changelog')
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -42,5 +42,25 @@ jobs:
           changed=$(git diff --name-only "$BASE...$HEAD")
           if printf '%s\n' "$changed" | grep -q '^Sources/' && ! printf '%s\n' "$changed" | grep -qx 'CHANGELOG.md'; then
             echo "::error::This pull request changes Sources/ without a CHANGELOG.md entry under '# Unreleased'. Add one, or the no-changelog label when apps see no change."
+            exit 1
+          fi
+
+  commits:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check for a Conventional Commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # release-please chooses the version from these: feat for a minor release, fix for a patch one.
+          pattern='^(feat|fix|perf|revert|docs|style|chore|refactor|test|build|ci)(\([^)]+\))?!?: .+'
+          subjects=$(git log --format=%s "$BASE..$HEAD")
+          if ! printf '%s\n' "$subjects" | grep -E "$pattern" > /dev/null; then
+            echo "::error::No commit in this pull request follows Conventional Commits, as release-please needs: <type>(<optional scope>): <description>, such as 'feat: add sendDTMF' or 'fix(deps): update PipecatClientIOS to 1.5.0'."
             exit 1
           fi
