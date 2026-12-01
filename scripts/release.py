@@ -38,6 +38,12 @@ with it. Changes waiting for a release are under `# Unreleased`.
         Prints a version's changelog entry, for its GitHub release.
     python3 scripts/release.py name
         Prints the package's name.
+    python3 scripts/release.py verify [--client <path>]
+        On a Mac, builds the package for the iOS simulator and runs its tests,
+        when it has any, as a release needs before it merges: CI doesn't. In a
+        transport, `--client` builds it against a pipecat-client-ios checkout,
+        such as the client's release pull request, instead of the released
+        client; Package.swift is changed for the build and restored after it.
 
 `.github/workflows/release.yml` runs these: it keeps a `release/next` pull
 request with the next release, and tags and publishes each version that
@@ -53,8 +59,10 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -322,6 +330,100 @@ def pin_client(client: str):
     path.write_text(text[: match.start()] + pinned + text[match.end() :])
 
 
+def has_tests() -> bool:
+    return ".testTarget(" in PACKAGE.read_text()
+
+
+def simulator() -> str:
+    """An available iPhone simulator of the newest iOS, by its id."""
+    result = subprocess.run(
+        ["xcrun", "simctl", "list", "devices", "available", "--json"], capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise ReleaseError(f"Couldn't list the simulators: {result.stderr.strip()}")
+    runtimes = json.loads(result.stdout)["devices"]
+    newest_first = sorted(
+        (runtime for runtime in runtimes if ".iOS-" in runtime),
+        key=lambda runtime: [int(part) for part in re.findall(r"\d+", runtime.rsplit("iOS-", 1)[-1])],
+        reverse=True,
+    )
+    for runtime in newest_first:
+        for device in runtimes[runtime]:
+            if device["name"].startswith("iPhone"):
+                return device["udid"]
+    raise ReleaseError("No iPhone simulator is available: add one in Xcode")
+
+
+def xcodebuild(arguments: list[str], log: Path) -> bool:
+    """Runs xcodebuild, keeping its output in a log and printing what matters of it. Returns whether it succeeded."""
+    with log.open("w") as output:
+        result = subprocess.run(["xcodebuild"] + arguments, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
+    lines = log.read_text(errors="replace").splitlines()
+    # The errors and failed tests, then the totals: the last count of tests is all of them.
+    problems = [line for line in lines if re.search(r"error:|' failed \(", line)]
+    totals = [line for line in lines if re.search(r"Executed \d+ tests?,", line)][-1:]
+    outcome = [line for line in lines if re.search(r"\*\* (TEST|BUILD) (SUCCEEDED|FAILED) \*\*", line)]
+    for line in dict.fromkeys(problems + totals + outcome):
+        print(f"  {line.strip()}")
+    return result.returncode == 0
+
+
+def verify(client: str | None):
+    """Builds the package for iOS, and tests it when it has tests, as a release needs before it merges.
+
+    With `client`, a transport is built against that client checkout instead of
+    the released client it depends on, by a temporary change of Package.swift
+    that's undone afterwards.
+    """
+    if client and is_client():
+        raise ReleaseError("--client is for a transport")
+    test = has_tests()
+    work = Path(tempfile.mkdtemp(prefix="pipecat-verify-"))
+    package_text = PACKAGE.read_text()
+    resolved = ROOT / "Package.resolved"
+    resolved_text = resolved.read_text() if resolved.exists() else None
+    try:
+        if client:
+            checkout = Path(client).expanduser().resolve()
+            if not (checkout / "Sources" / "PipecatClientIOS" / "PipecatClientVersion.swift").exists():
+                raise ReleaseError(f"{checkout} isn't a pipecat-client-ios checkout")
+            # SwiftPM names a local package after its directory, which the target's `package:` names.
+            link = work / "client" / "pipecat-client-ios"
+            link.parent.mkdir()
+            link.symlink_to(checkout)
+            replace_once(
+                PACKAGE,
+                rf'^(\s*)\.package\(url: "{re.escape(CLIENT_REPOSITORY)}(?:\.git)?", from: "{VERSION}"\)',
+                rf'\g<1>.package(path: "{link}")',
+                "The PipecatClientIOS dependency",
+            )
+        action = "test" if test else "build"
+        destination = f"id={simulator()}" if test else "generic/platform=iOS Simulator"
+        against = f" against the client at {client}" if client else ""
+        print(f"{'Testing' if test else 'Building'} {name()} on the iOS simulator{against}…")
+        arguments = [action, "-scheme", name(), "-destination", destination, "-derivedDataPath", str(work / "build")]
+        log = work / "xcodebuild.log"
+        succeeded = xcodebuild(arguments, log)
+        # The simulator sometimes fails to start the test runner; a fresh simulator usually does.
+        runner_failed = re.search(r"hung before establishing connection|failed to bless", log.read_text(errors="replace"))
+        if not succeeded and test and runner_failed:
+            print("The simulator didn't start the test runner: restarting the simulators and trying again…")
+            subprocess.run(["xcrun", "simctl", "shutdown", "all"], capture_output=True)
+            succeeded = xcodebuild(arguments, log)
+        if not succeeded:
+            kept = Path(tempfile.gettempdir()) / f"pipecat-verify-{name()}.log"
+            shutil.copy(log, kept)
+            raise ReleaseError(f"{name()} failed to {action}{against}. The whole log is at {kept}")
+        print(f"{name()} {'passed its tests' if test else 'built'}{against}.")
+    finally:
+        PACKAGE.write_text(package_text)
+        if resolved_text is None:
+            resolved.unlink(missing_ok=True)
+        else:
+            resolved.write_text(resolved_text)
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def check(quiet: bool = False):
     version = released_version()
     problems = []
@@ -357,6 +459,8 @@ def main():
     notes_command = commands.add_parser("notes")
     notes_command.add_argument("version", nargs="?")
     commands.add_parser("name")
+    verify_command = commands.add_parser("verify")
+    verify_command.add_argument("--client")
     args = parser.parse_args()
 
     try:
@@ -374,6 +478,8 @@ def main():
             print(notes(args.version or released_version()), end="")
         elif args.command == "name":
             print(name())
+        elif args.command == "verify":
+            verify(args.client)
     except ReleaseError as error:
         sys.exit(f"error: {error}")
 

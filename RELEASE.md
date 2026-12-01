@@ -42,7 +42,7 @@ On each push to `main`, the Release workflow rebuilds the `release/next` branch 
 - In the client, `PipecatClient.libraryVersion` takes the version.
 - In a transport picking up a new client, `Package.swift` depends on it, `Package.resolved` pins its tag's commit, and the entry notes "Updated the `PipecatClientIOS` dependency to [<version>](...)" under `### Changed`.
 
-The pull request's description shows the release notes. The workflow also runs hourly, which keeps the date current, so the release is dated the day it merges.
+The pull request's description shows the release notes. The release is dated the day its pull request last changed: a new date alone doesn't update it, so that a verified pull request stays verified.
 
 When there's nothing to release, no `# Unreleased` changes and no newer client, there's no release pull request.
 
@@ -82,25 +82,30 @@ GitHub doesn't run workflows on a pull request that a workflow opened, so the Re
 
 ## Before merging a release
 
-CI doesn't build or test the packages: it has no macOS runner for these iOS packages, and XCTest hangs on Linux. So build and test the release pull request's branch on a Mac before merging it, and tick the checkbox its description has for it.
+CI doesn't build or test the packages: it has no macOS runner for these iOS packages, and XCTest hangs on Linux. So build and test the release pull request on a Mac before merging it, and tick the checkbox its description has for it.
 
-Check out the branch:
+The quickest way is the **`/verify-release`** skill in Claude Code, run in the repository being released. It checks the open `release/next` pull request out in a temporary worktree, leaving yours alone, builds and tests it, explains a failure, and when everything passes, ticks the checkbox and comments with what ran, once you agree.
+
+Without Claude, run the same check on the release branch:
 
 ```bash
 git fetch origin && git checkout origin/release/next
+python3 scripts/release.py verify
 ```
 
-Then, in the repository being released:
+`verify` builds the package for an available iPhone simulator and runs its tests, or only builds SmallWebRTC, which has none. It prints the errors, the failed tests and the totals.
 
-| Repository | Command |
-|---|---|
-| pipecat-client-ios | `xcodebuild test -scheme PipecatClientIOS -destination 'platform=iOS Simulator,name=iPhone 16'` |
-| pipecat-client-ios-daily | `xcodebuild test -scheme PipecatClientIOSDaily -destination 'platform=iOS Simulator,name=iPhone 16'` |
-| pipecat-client-ios-small-webrtc | `xcodebuild build -scheme PipecatClientIOSSmallWebrtc -destination 'generic/platform=iOS Simulator'` (it has no tests) |
+### The transports against a client release
 
-Any simulator works: `xcrun simctl list devices available` lists them.
+A transport's release pull request that picks up a new client is the first to build the transport against it, after the client is released. When the client changed the `Transport` protocol, that's too late to fix the client. So verify the client's release pull request with each transport too, before merging it. `/verify-release` does this on its own; by hand, in each transport, on its `main`:
 
-Check a transport's release pull request that picks up a new client most carefully: when the client changed the `Transport` protocol, this build is the first to find out whether the transport still compiles against it.
+```bash
+python3 scripts/release.py verify --client ../pipecat-client-ios   # a checkout of the client's release branch
+```
+
+`--client` builds the transport against that client checkout instead of the released one. It changes `Package.swift` for the build, and restores it after.
+
+### With a bot
 
 For a release that changes what the transports do, also connect to a bot with each transport, such as with the Pipecat Playground app.
 
@@ -133,6 +138,7 @@ The same in every repository, kept in sync:
 | `scripts/release.py` | Chooses, prepares and checks a release. Run it with `python3 scripts/release.py --help`. |
 | `.github/workflows/release.yml` | Keeps the release pull request, and tags and publishes each new version. |
 | `RELEASE.md` | This document. |
+| `.claude/skills/verify-release/SKILL.md` | The `/verify-release` skill, which builds and tests a release pull request. |
 
 And in each repository:
 
@@ -149,11 +155,12 @@ python3 scripts/release.py client-update         # in a transport: a newer clien
 python3 scripts/release.py prepare 1.5.0         # the release's edits, as the release pull request has them
 python3 scripts/release.py check                 # fails when the version differs between files
 python3 scripts/release.py notes 1.4.0           # a version's release notes
+python3 scripts/release.py verify                # on a Mac: build and test for iOS (add --client <path> in a transport)
 ```
 
 ## Setting up a repository
 
-1. Copy `scripts/release.py`, `.github/workflows/release.yml`, `.github/dependabot.yml` and `RELEASE.md` from another of the repositories, and write its `.github/workflows/ci.yml`.
+1. Copy `scripts/release.py`, `.github/workflows/release.yml`, `.github/dependabot.yml`, `.claude/skills/verify-release/` and `RELEASE.md` from another of the repositories, and write its `.github/workflows/ci.yml`.
 2. Under **Settings → Actions → General**, turn on **Allow GitHub Actions to create and approve pull requests**.
 3. Create the `release:manual` and `no-changelog` labels.
 
