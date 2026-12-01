@@ -145,7 +145,6 @@ And in each repository:
 
 ```bash
 python3 scripts/release.py check                 # fails when the version differs between files
-python3 scripts/release.py notes 1.4.0           # a version's changelog entry
 python3 scripts/release.py verify                # on a Mac: build and test for iOS (add --client <path> in a transport)
 python3 scripts/release.py client-update         # in a transport: a newer client release, or nothing
 ```

@@ -39,10 +39,6 @@ which only the client has.
     python3 scripts/release.py check
         Fails when the version differs between the changelog's newest release,
         the manifest, the README and, in the client, libraryVersion.
-    python3 scripts/release.py version
-        Prints the released version, from the manifest.
-    python3 scripts/release.py notes [<version>]
-        Prints a version's changelog entry.
     python3 scripts/release.py name
         Prints the package's name.
     python3 scripts/release.py verify [--client <path>]
@@ -483,9 +479,6 @@ def main():
     release_as_command = commands.add_parser("release-as")
     release_as_command.add_argument("client")
     commands.add_parser("check")
-    commands.add_parser("version")
-    notes_command = commands.add_parser("notes")
-    notes_command.add_argument("version", nargs="?")
     commands.add_parser("name")
     verify_command = commands.add_parser("verify")
     verify_command.add_argument("--client")
@@ -502,10 +495,6 @@ def main():
             print(release_as(args.client) or "")
         elif args.command == "check":
             check()
-        elif args.command == "version":
-            print(manifest_version())
-        elif args.command == "notes":
-            print(notes(args.version or released_version()), end="")
         elif args.command == "name":
             print(name())
         elif args.command == "verify":
