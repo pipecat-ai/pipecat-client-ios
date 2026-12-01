@@ -18,6 +18,10 @@ name: Release
 # A pull request opened with GITHUB_TOKEN doesn't start workflows, so this
 # dispatches ci.yml on the release branch, whose checks then show on the pull
 # request.
+#
+# It runs on Linux only: CI has no macOS runner. So it doesn't build the
+# packages, which are iOS ones; release.py edits the files a release changes,
+# Package.resolved included, without SwiftPM.
 
 on:
   push:
@@ -94,8 +98,7 @@ jobs:
   release-pull-request:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.version != '' }}
-    # Updating a transport's client re-resolves Package.resolved, whose iOS packages SwiftPM resolves on macOS.
-    runs-on: ${{ needs.plan.outputs.client != '' && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
@@ -130,6 +133,10 @@ jobs:
             echo "This pull request releases $name $VERSION. Merging it tags $VERSION and publishes its GitHub release with the notes below."
             echo
             echo "The Release workflow keeps it up to date with \`main\`, rebuilding it on each run. To change it by hand, such as to release another version, add the \`release:manual\` label first."
+            echo
+            echo "CI has no macOS runner, so it doesn't build the package for iOS. Before merging, build and test it locally on this branch, and in a transport with the new client, such as with the Pipecat Playground app:"
+            echo
+            echo "- [ ] Built and tested for iOS"
             echo
             echo "## Release notes"
             echo

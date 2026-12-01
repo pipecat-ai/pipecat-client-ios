@@ -27,7 +27,7 @@ with it. Changes waiting for a release are under `# Unreleased`.
     python3 scripts/release.py prepare <version> [--client <version>] [--date <YYYY-MM-DD>]
         Dates the `# Unreleased` entry as the version and sets the version
         everywhere else. In a transport, `--client` moves the PipecatClientIOS
-        dependency to that client version, re-resolves Package.resolved and
+        dependency to that client version, pins it in Package.resolved and
         notes the update in the changelog, creating the entry when there's no
         `# Unreleased` one.
     python3 scripts/release.py check
@@ -282,11 +282,44 @@ def prepare(version: str, client: str | None, date: str):
             rf"\g<1>{client}\g<3>",
             "The PipecatClientIOS dependency",
         )
-        result = subprocess.run(["swift", "package", "resolve"], cwd=ROOT, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise ReleaseError(f"`swift package resolve` failed:\n{result.stderr or result.stdout}")
+        pin_client(client)
     check(quiet=True)
     print(f"Prepared {name()} {version}" + (f" with PipecatClientIOS {client}" if client else ""))
+
+
+def pin_client(client: str):
+    """Pins Package.resolved's PipecatClientIOS to a client version, at its tag's commit.
+
+    It edits the pin rather than resolving the package, which SwiftPM only does
+    for these iOS packages on macOS; the client has no dependencies of its own,
+    so no other pin changes.
+    """
+    path = ROOT / "Package.resolved"
+    if not path.exists():
+        return
+    result = subprocess.run(
+        ["git", "ls-remote", f"{CLIENT_REPOSITORY}.git", f"refs/tags/{client}", f"refs/tags/{client}^{{}}"],
+        capture_output=True,
+        text=True,
+    )
+    refs = dict(reversed(line.split("\t")) for line in result.stdout.splitlines() if "\t" in line)
+    # An annotated tag's commit is its peeled ref.
+    revision = refs.get(f"refs/tags/{client}^{{}}") or refs.get(f"refs/tags/{client}")
+    if result.returncode != 0 or not revision:
+        raise ReleaseError(f"No {client} tag in {CLIENT_REPOSITORY}" + (f": {result.stderr.strip()}" if result.stderr.strip() else ""))
+
+    text = path.read_text()
+    location = re.search(rf'"{re.escape(CLIENT_REPOSITORY)}(?:\.git)?"', text)
+    if not location:
+        raise ReleaseError("Package.resolved has no PipecatClientIOS pin")
+    # The pin's state follows its location, in both of SwiftPM's formats.
+    state = re.compile(r'("revision"\s*:\s*")[0-9a-f]+(".*?"version"\s*:\s*")[^"]*(")', re.DOTALL)
+    match = state.search(text, location.end())
+    # Nothing closes the pin between its location and its state.
+    if not match or "}" in text[location.end() : match.start()]:
+        raise ReleaseError("Package.resolved's PipecatClientIOS pin has no revision and version")
+    pinned = f"{match.group(1)}{revision}{match.group(2)}{client}{match.group(3)}"
+    path.write_text(text[: match.start()] + pinned + text[match.end() :])
 
 
 def check(quiet: bool = False):
