@@ -31,30 +31,36 @@ A version that isn't in `released.json` hasn't shipped, and its document can sti
 
 ### Step 2: Sync the document
 
-Keep the current document for the comparison in Step 3, then bump the version and sync from the Pipecat release that shipped it (its `pipecat` value, as a tag: `1.18.0` is `v1.18.0`):
+Bump the version and sync from the Pipecat release that shipped it (its `pipecat` value, as a tag: `1.18.0` is `v1.18.0`):
 
 ```bash
-cp spec/<old>/rtvi.asyncapi.json /tmp/rtvi-<old>.json
 # set rtviProtocolVersion in PipecatClientVersion.swift to <new>
 python3 scripts/rtvi_protocol.py sync --ref v<pipecat release>
-git rm -r spec/<old>
 ```
 
-The sync writes `spec/<new>/rtvi.asyncapi.json` and regenerates `Sources/PipecatClientIOS/generated/RTVIProtocol.swift`. The SDK keeps only the document of the version it speaks.
+The sync writes `spec/<new>/rtvi.asyncapi.json` and regenerates `Sources/PipecatClientIOS/generated/RTVIProtocol.swift`. Keep `spec/<old>` until Step 3 has compared the two; the SDK then keeps only the document of the version it speaks.
 
 When the generator stops on a schema it doesn't support, extend `scripts/rtvi_protocol.py` rather than working around it, keeping it to Python 3.9 and the standard library.
 
 ### Step 3: List what changed
 
-Compare the two documents and list each change a client sees, by kind:
+Compare the two documents, then remove the old one:
+
+```bash
+python3 scripts/rtvi_protocol.py diff <old>
+git rm -r spec/<old>
+```
+
+`diff` compares the kept document of `<old>` with the current version's, and lists each change a client sees, by kind:
 
 - **Messages** added or removed, by direction (`receiveClientMessages` is what clients send, `sendServerMessages` what the server sends).
 - **Fields** added, removed, or made optional or required; enum and `const` values added.
 - **Deprecations**: a message's `x-rtvi-deprecated`, a field's `deprecated: true`.
 - **Gating**: a message's `x-rtvi-min-client-version` and `x-rtvi-enabled-by`.
 - **Behaviors**: entries of `x-rtvi-behaviors` added or changed.
+- **Descriptions**: the messages and fields whose description changed. Read each: a description can carry what the schema can't, such as a new value of a string field.
 
-A short script that loads both documents and compares `components.messages`, `components.schemas` and `x-rtvi-behaviors` is the reliable way; don't eyeball a diff of the JSON. Also read `git diff` of the generated file: a renamed or retyped public property there is a source break for apps. Show the list to the developer before editing anything.
+Don't eyeball a diff of the JSON instead; when `diff` misses a kind of change, extend it. Also read `git diff` of the generated file: a renamed or retyped public property there is a source break for apps. Show the list to the developer before editing anything.
 
 ### Step 4: Let the tests point at the work
 

@@ -21,6 +21,7 @@ docker run --rm -v "$PWD":/src -w /src swift:6.0 swift test
 python3 scripts/rtvi_protocol.py sync
 python3 scripts/rtvi_protocol.py generate   # regenerate only
 python3 scripts/rtvi_protocol.py check      # fails when the generated file is out of date
+python3 scripts/rtvi_protocol.py diff 2.3.0 # what a client sees change from a version (or file) to the kept document
 
 # Format and lint
 swift-format format -i <files>

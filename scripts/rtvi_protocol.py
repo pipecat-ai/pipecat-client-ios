@@ -20,6 +20,12 @@ kept in `spec/<version>/rtvi.asyncapi.json`, and this script writes
         Writes the generated file from the kept document.
     python3 scripts/rtvi_protocol.py check
         Fails when the generated file isn't what the kept document produces.
+    python3 scripts/rtvi_protocol.py diff <old> [<new>] [--ref <git ref> | --pipecat <path>]
+        Lists what a client sees change between two documents: messages,
+        fields, deprecations, gating, behaviors, and the messages and fields
+        whose descriptions changed. Each is a file or a protocol
+        version, the kept document of that version or else Pipecat's, fetched
+        like `sync` does; <new> is the kept document by default.
 
 It runs on the Python that ships with Xcode's command line tools, 3.9.
 """
@@ -412,22 +418,214 @@ def generate() -> str:
     return Generator(json.loads(path.read_text())).generate(version)
 
 
-def sync(ref: str | None, pipecat: str | None):
-    version = protocol_version()
+def fetch_document(version: str, ref: str | None, pipecat: str | None) -> str:
+    """A version's document from Pipecat: a local checkout, or the repository at a ref, `main` by default."""
     spec = f"{PIPECAT_SPEC}/{version}/rtvi.asyncapi.json"
     if pipecat:
-        text = (Path(pipecat) / spec).read_text()
-    else:
-        url = f"https://raw.githubusercontent.com/pipecat-ai/pipecat/{ref or 'main'}/{spec}"
-        try:
-            with urllib.request.urlopen(url) as response:
-                text = response.read().decode()
-        except OSError as error:
-            raise GenerationError(f"Couldn't fetch {url}: {error}") from error
+        path = Path(pipecat) / spec
+        if not path.exists():
+            raise GenerationError(f"{path} not found")
+        return path.read_text()
+    url = f"https://raw.githubusercontent.com/pipecat-ai/pipecat/{ref or 'main'}/{spec}"
+    try:
+        with urllib.request.urlopen(url) as response:
+            return response.read().decode()
+    except OSError as error:
+        raise GenerationError(f"Couldn't fetch {url}: {error}") from error
+
+
+def sync(ref: str | None, pipecat: str | None):
+    version = protocol_version()
+    text = fetch_document(version, ref, pipecat)
     path = document_path(version)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     print(f"Copied the protocol {version} document to {path.relative_to(ROOT)}")
+
+
+def load_document(source: str, ref: str | None, pipecat: str | None) -> tuple[str, dict]:
+    """A document by its file, or by its version: the kept one, or else Pipecat's. Returns its label too."""
+    path = Path(source)
+    if path.is_file():
+        text = path.read_text()
+    elif re.fullmatch(r"\d+\.\d+\.\d+", source):
+        kept = document_path(source)
+        text = kept.read_text() if kept.exists() else fetch_document(source, ref, pipecat)
+    else:
+        raise GenerationError(f"{source} is neither a file nor a protocol version")
+    try:
+        document = json.loads(text)
+    except ValueError as error:
+        raise GenerationError(f"{source} isn't JSON: {error}") from error
+    return document.get("info", {}).get("version", source), document
+
+
+def describe(schema: dict) -> str:
+    """A schema's type, in short: a type's name, a JSON type, `[T]` for an array, `A | B` for a union."""
+    name = ref_name(schema)
+    if name:
+        return name
+    for union in ("anyOf", "oneOf"):
+        if union in schema:
+            return " | ".join(describe(option) for option in schema[union])
+    if "const" in schema:
+        return json.dumps(schema["const"])
+    kind = schema.get("type")
+    if kind == "array":
+        return f"[{describe(schema.get('items', {}))}]"
+    if isinstance(kind, list):
+        return " | ".join(kind)
+    return kind or "any"
+
+
+def enum_values(schema: dict) -> list:
+    values = list(schema.get("enum", []))
+    for union in ("anyOf", "oneOf"):
+        for option in schema.get(union, []):
+            values += [value for value in option.get("enum", []) if value not in values]
+    return values
+
+
+def compare_schema(where: str, old: dict, new: dict, changes: dict):
+    """Records what changed in a schema and, recursively, in its fields' inline schemas."""
+    if describe(old) != describe(new) and not (old.get("properties") or new.get("properties")):
+        changes["Fields"].append(f"{where}: type {describe(old)} -> {describe(new)}")
+    if old.get("description") != new.get("description"):
+        changes["Descriptions"].append(where)
+    if not old.get("deprecated") and new.get("deprecated"):
+        changes["Deprecations"].append(f"{where} is deprecated")
+    elif old.get("deprecated") and not new.get("deprecated"):
+        changes["Deprecations"].append(f"{where} is no longer deprecated")
+
+    old_values, new_values = enum_values(old), enum_values(new)
+    added = [value for value in new_values if value not in old_values]
+    removed = [value for value in old_values if value not in new_values]
+    if added:
+        changes["Fields"].append(f"{where}: values added: {', '.join(map(json.dumps, added))}")
+    if removed:
+        changes["Fields"].append(f"{where}: values removed: {', '.join(map(json.dumps, removed))}")
+
+    old_fields, new_fields = old.get("properties", {}), new.get("properties", {})
+    old_required, new_required = set(old.get("required", [])), set(new.get("required", []))
+    for field in new_fields:
+        if field not in old_fields:
+            optional = "required" if field in new_required else "optional"
+            changes["Fields"].append(f"{where}.{field} added ({optional}, {describe(new_fields[field])})")
+            if new_fields[field].get("deprecated"):
+                changes["Deprecations"].append(f"{where}.{field} is deprecated")
+    for field in old_fields:
+        if field not in new_fields:
+            changes["Fields"].append(f"{where}.{field} removed")
+        else:
+            if field in old_required and field not in new_required:
+                changes["Fields"].append(f"{where}.{field} is now optional")
+            elif field not in old_required and field in new_required:
+                changes["Fields"].append(f"{where}.{field} is now required")
+            compare_schema(f"{where}.{field}", old_fields[field], new_fields[field], changes)
+    if old.get("items") and new.get("items"):
+        compare_schema(f"{where}[]", old["items"], new["items"], changes)
+
+
+def message_directions(document: dict) -> dict:
+    """Each message, by its type, with its component and its direction: `client` or `server`."""
+    components = document.get("components", {}).get("messages", {})
+    channels = document.get("channels", {})
+    senders = {"receiveClientMessages": "client", "sendServerMessages": "server"}
+    messages = {}
+    for operation, sender in senders.items():
+        for reference in document.get("operations", {}).get(operation, {}).get("messages", []):
+            # `#/channels/<channel>/messages/<key>`, which refers to `#/components/messages/<key>`.
+            _, _, channel, _, key = reference["$ref"].split("/")
+            component = channels.get(channel, {}).get("messages", {}).get(key, {}).get("$ref", "")
+            message = components.get(component.rsplit("/", 1)[-1], {})
+            messages[message.get("name", key)] = (message, sender)
+    return messages
+
+
+def compare_documents(old: dict, new: dict) -> dict:
+    """What a client sees change from one document to another, by kind."""
+    kinds = ("Messages", "Fields", "Deprecations", "Gating", "Behaviors", "Descriptions")
+    changes = {kind: [] for kind in kinds}
+    direction = {"client": "client -> server", "server": "server -> client"}
+
+    old_messages, new_messages = message_directions(old), message_directions(new)
+    for name, (message, sender) in new_messages.items():
+        if name not in old_messages:
+            changes["Messages"].append(f"{name} added ({direction[sender]})")
+            if message.get("x-rtvi-deprecated"):
+                changes["Deprecations"].append(f"{name} is deprecated: {message['x-rtvi-deprecated']}")
+    for name, (message, sender) in old_messages.items():
+        if name not in new_messages:
+            changes["Messages"].append(f"{name} removed ({direction[sender]})")
+            continue
+        new_message, new_sender = new_messages[name]
+        if any(message.get(key) != new_message.get(key) for key in ("summary", "description")):
+            changes["Descriptions"].append(name)
+        if sender != new_sender:
+            changes["Messages"].append(f"{name}: now {direction[new_sender]}, was {direction[sender]}")
+        old_data = message.get("payload", {}).get("properties", {}).get("data", {})
+        new_data = new_message.get("payload", {}).get("properties", {}).get("data", {})
+        if ref_name(old_data) or ref_name(new_data):
+            if describe(old_data) != describe(new_data):
+                changes["Messages"].append(f"{name}: data {describe(old_data)} -> {describe(new_data)}")
+        else:
+            compare_schema(f"{name}.data", old_data, new_data, changes)
+        if message.get("x-rtvi-deprecated") != new_message.get("x-rtvi-deprecated"):
+            if new_message.get("x-rtvi-deprecated"):
+                changes["Deprecations"].append(f"{name} is deprecated: {new_message['x-rtvi-deprecated']}")
+            else:
+                changes["Deprecations"].append(f"{name} is no longer deprecated")
+        for key, label in (("x-rtvi-min-client-version", "min client version"), ("x-rtvi-enabled-by", "enabled by")):
+            if message.get(key) != new_message.get(key):
+                changes["Gating"].append(f"{name}: {label} {message.get(key) or '-'} -> {new_message.get(key) or '-'}")
+    # A new message's gating is news as well.
+    for name, (message, _) in new_messages.items():
+        if name not in old_messages:
+            for key, label in (("x-rtvi-min-client-version", "min client version"), ("x-rtvi-enabled-by", "enabled by")):
+                if message.get(key):
+                    changes["Gating"].append(f"{name}: {label} {message[key]}")
+
+    old_schemas = old.get("components", {}).get("schemas", {})
+    new_schemas = new.get("components", {}).get("schemas", {})
+    for name in new_schemas:
+        if name not in old_schemas:
+            changes["Fields"].append(f"type {name} added")
+    for name in old_schemas:
+        if name not in new_schemas:
+            changes["Fields"].append(f"type {name} removed")
+        else:
+            compare_schema(name, old_schemas[name], new_schemas[name], changes)
+
+    old_behaviors = {behavior["id"]: behavior for behavior in old.get("x-rtvi-behaviors", [])}
+    new_behaviors = {behavior["id"]: behavior for behavior in new.get("x-rtvi-behaviors", [])}
+    for key, behavior in new_behaviors.items():
+        messages = ", ".join(behavior.get("messages", []))
+        if key not in old_behaviors:
+            changes["Behaviors"].append(f"{key} added ({messages}): {behavior.get('description', '')}")
+        elif behavior != old_behaviors[key]:
+            changes["Behaviors"].append(f"{key} changed ({messages}): {behavior.get('description', '')}")
+    for key in old_behaviors:
+        if key not in new_behaviors:
+            changes["Behaviors"].append(f"{key} removed")
+    return changes
+
+
+def diff(old_source: str, new_source: str | None, ref: str | None, pipecat: str | None):
+    old_label, old = load_document(old_source, ref, pipecat)
+    new_label, new = load_document(new_source or protocol_version(), ref, pipecat)
+    changes = compare_documents(old, new)
+    print(f"RTVI {old_label} -> {new_label}")
+    if not any(changes.values()):
+        print("\nNo changes a client sees.")
+    # A description can carry what the schema can't, such as a new value of a string field.
+    descriptions = changes.pop("Descriptions")
+    if descriptions:
+        changes["Descriptions changed, to read"] = descriptions
+    for kind, lines in changes.items():
+        if lines:
+            print(f"\n{kind}:")
+            for line in lines:
+                print(f"  - {line}")
 
 
 def main():
@@ -439,9 +637,17 @@ def main():
     source.add_argument("--pipecat")
     commands.add_parser("generate")
     commands.add_parser("check")
+    diff_command = commands.add_parser("diff")
+    diff_command.add_argument("old")
+    diff_command.add_argument("new", nargs="?")
+    diff_source = diff_command.add_mutually_exclusive_group()
+    diff_source.add_argument("--ref")
+    diff_source.add_argument("--pipecat")
     args = parser.parse_args()
 
     try:
+        if args.command == "diff":
+            diff(args.old, args.new, args.ref, args.pipecat)
         if args.command == "sync":
             sync(args.ref, args.pipecat)
         if args.command in ("sync", "generate"):
