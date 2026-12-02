@@ -4,7 +4,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Repository
 
-Swift package `PipecatClientIOS`, the iOS client SDK for [Pipecat](https://github.com/pipecat-ai/pipecat): the client side of the RTVI protocol the Pipecat server speaks. It's distributed with Swift Package Manager and CocoaPods (`PipecatClientIOS.podspec`).
+Swift package `PipecatClientIOS`, the iOS client SDK for [Pipecat](https://github.com/pipecat-ai/pipecat): the client side of the RTVI protocol the Pipecat server speaks. It's distributed with Swift Package Manager.
 
 Concrete transports (Daily, SmallWebRTC, Gemini Live, OpenAI Realtime) are **not** in this repo; each lives in its own `pipecat-client-ios-*` repo and implements the `Transport` protocol from this package. A change to `Transport` reaches them only once this package is released.
 
@@ -36,9 +36,10 @@ swift-format lint <files>
 
 ## Commits, changelog, releases
 
-- Commit messages are plain sentences ending with a period, not Conventional Commits.
-- `CHANGELOG.md` has an entry per release, with `### Added`, `### Changed`, `### Deprecated`, `### Removed` and `### Fixed` sections. Add changes under `# Unreleased`; a breaking change is marked ⚠️ and says what an app changes.
-- A release sets `PipecatClient.libraryVersion` in `PipecatClientVersion.swift` and `s.version` in the podspec to the same version, and dates the changelog entry.
+- Commit messages follow Conventional Commits, which choose the release's version: `feat:` for a feature (minor), `fix:` for a fix (patch), `feat!:` or a `BREAKING CHANGE:` footer for a breaking change (major), and `chore:`, `docs:`, `test:`, `refactor:`, `ci:` or `build:` for the rest. The description after the type is a lowercase phrase, such as `fix: report WebRTC's events on the main thread`. CI fails a pull request without one.
+- `CHANGELOG.md` is hand-written, for app developers: an entry per release, with `### Added`, `### Changed`, `### Deprecated`, `### Removed` and `### Fixed` sections. Add changes under `# Unreleased`; a breaking change is marked ⚠️ and says what an app changes. CI fails a pull request that changes `Sources/` without changing `CHANGELOG.md`, unless it's labeled `no-changelog`.
+- Releases are release-please's (`RELEASE.md` explains them): `.github/workflows/release-please.yml` keeps a "chore: release <version>" pull request, which sets the version in `.release-please-manifest.json`, `version.txt`, the README and `PipecatClient.libraryVersion` (the lines marked `x-release-please`), and its curate job dates the `# Unreleased` entry with `scripts/release.py curate`. Merging it tags the version and publishes the GitHub release. Don't set a version by hand; a `Release-As: <version>` commit footer chooses one. `release-please.yml`, `scripts/release.py`, the `verify-release` skill and `RELEASE.md` are the same in each transport's repository: keep the copies in sync.
+- CI has no macOS runner and XCTest hangs on Linux, so CI runs no Swift: a release is built and tested on a Mac before it merges, with `python3 scripts/release.py verify` or the `verify-release` skill.
 
 ## Architecture
 
