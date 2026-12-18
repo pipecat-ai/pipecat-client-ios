@@ -125,6 +125,9 @@ public struct RTVIMessageInbound: Codable {
 
         /// Text the bot's TTS speaks, as it speaks it.
         public static let TTS_RAW_TEXT = "tts-raw-text"
+
+        /// The bot's conversation flow entered a node.
+        public static let FLOW_NODE_ENTERED = "flow-node-entered"
     }
 
     public init(type: String?, data: String?) {

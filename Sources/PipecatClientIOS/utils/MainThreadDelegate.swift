@@ -284,4 +284,8 @@ final class MainThreadDelegate: PipecatClientDelegate {
     func onTtsRawText(data: TTSRawText) {
         self.forward { $0.onTtsRawText(data: data) }
     }
+
+    func onFlowNodeEntered(data: FlowNodeEnteredData) {
+        self.forward { $0.onFlowNodeEntered(data: data) }
+    }
 }

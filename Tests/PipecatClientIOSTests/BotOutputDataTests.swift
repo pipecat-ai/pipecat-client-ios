@@ -36,7 +36,7 @@ final class BotOutputDataTests: XCTestCase {
         let data = try decode(
             #"""
             {"text": "Hi there.", "output_type": "sentence", "segment_id": 3, "will_be_spoken": true,
-             "spoken_status": "in-progress", "delivery": ["warm"],
+             "spoken_status": "in-progress", "delivery": ["warm"], "speaker": {"label": "Ana", "number": 2},
              "spoken_progress": {"accumulated_text": "Hi", "remaining_text": " there."}}
             """#
         )
@@ -44,6 +44,7 @@ final class BotOutputDataTests: XCTestCase {
         XCTAssertEqual(data.willBeSpoken, true)
         XCTAssertEqual(data.spokenStatus, .inProgress)
         XCTAssertEqual(data.delivery, ["warm"])
+        XCTAssertEqual(data.speaker, TranscriptionSpeaker(label: "Ana", number: 2))
         XCTAssertEqual(data.spokenProgress, BotOutputProgressData(accumulatedText: "Hi", remainingText: " there."))
     }
 
