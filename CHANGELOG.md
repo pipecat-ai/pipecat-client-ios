@@ -1,3 +1,11 @@
+# Unreleased
+
+### Added
+
+- Added support for RTVI protocol 2.5.0: `PipecatClient.rtviProtocolVersion` is now `"2.5.0"`.
+- New delegate method `onFlowNodeEntered(data:)`, invoked each time the bot's conversation flow, built with Pipecat Flows, enters a node (RTVI 2.4.0+). `PipecatClient.flowNode` keeps the latest node, and is `nil` before the first and once disconnected.
+- `BotOutputData` has `speaker`, who says the text when the bot speaks with several voices (RTVI 2.5.0+).
+
 # 1.4.0 — 2026-12-02
 
 ### Added

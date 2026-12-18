@@ -193,4 +193,8 @@ final class RecordingDelegate: PipecatClientDelegate {
     func onTtsRawText(data: TTSRawText) {
         record("onTtsRawText", data)
     }
+
+    func onFlowNodeEntered(data: FlowNodeEnteredData) {
+        record("onFlowNodeEntered", data)
+    }
 }

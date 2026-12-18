@@ -54,6 +54,11 @@ public struct BotOutputData: Codable, Equatable {
     /// `["warm", "emphasis"]`, empty for the voice's baseline. Present in expressive conversation (alpha).
     public let delivery: [String]?
 
+    /// Protocol 2.5.0: Who says the text, when the bot speaks with several voices, such as two podcast hosts:
+    /// their name, and their place among the bot's voices, numbered from 1. Every message about one segment
+    /// carries the same speaker.
+    public let speaker: TranscriptionSpeaker?
+
     enum CodingKeys: String, CodingKey {
         case text
         case outputType = "output_type"
@@ -64,6 +69,7 @@ public struct BotOutputData: Codable, Equatable {
         case spokenProgress = "spoken_progress"
         case segmentId = "segment_id"
         case delivery
+        case speaker
     }
 
     /// The deprecated `text_type`, which bots send with the same value as `output_type`.
@@ -78,7 +84,8 @@ public struct BotOutputData: Codable, Equatable {
         spokenStatus: SpokenStatus? = nil,
         spokenProgress: BotOutputProgressData? = nil,
         segmentId: Int? = nil,
-        delivery: [String]? = nil
+        delivery: [String]? = nil,
+        speaker: TranscriptionSpeaker? = nil
     ) {
         self.text = text
         self.outputType = outputType
@@ -89,6 +96,7 @@ public struct BotOutputData: Codable, Equatable {
         self.spokenProgress = spokenProgress
         self.segmentId = segmentId
         self.delivery = delivery
+        self.speaker = speaker
     }
 
     @available(
@@ -114,6 +122,7 @@ public struct BotOutputData: Codable, Equatable {
         self.spokenProgress = spokenProgress
         self.segmentId = segmentId
         self.delivery = nil
+        self.speaker = nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,5 +145,6 @@ public struct BotOutputData: Codable, Equatable {
         self.spokenProgress = try container.decodeIfPresent(BotOutputProgressData.self, forKey: .spokenProgress)
         self.segmentId = try container.decodeIfPresent(Int.self, forKey: .segmentId)
         self.delivery = try container.decodeIfPresent([String].self, forKey: .delivery)
+        self.speaker = try container.decodeIfPresent(TranscriptionSpeaker.self, forKey: .speaker)
     }
 }

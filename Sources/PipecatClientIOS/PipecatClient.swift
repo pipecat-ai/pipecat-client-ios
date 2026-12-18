@@ -158,6 +158,11 @@ open class PipecatClient {
             if let rawText = try? JSONDecoder().decode(TTSRawText.self, from: Data(voiceMessage.data!.utf8)) {
                 self.delegate?.onTtsRawText(data: rawText)
             }
+        case RTVIMessageInbound.MessageType.FLOW_NODE_ENTERED:
+            if let node = try? JSONDecoder().decode(FlowNodeEnteredData.self, from: Data(voiceMessage.data!.utf8)) {
+                self.flowNode = node
+                self.delegate?.onFlowNodeEntered(data: node)
+            }
         case RTVIMessageInbound.MessageType.SERVER_RESPONSE:
             _ = self.messageDispatcher.resolve(message: voiceMessage)
         case RTVIMessageInbound.MessageType.ERROR_RESPONSE:
@@ -592,6 +597,7 @@ open class PipecatClient {
         self.transport.setState(state: .disconnecting)
         self.disconnectRequested = true
         self.setBotDelivery(nil)
+        self.flowNode = nil
         self.handledToolCallIDs.removeAll()
         self.botVersion = [0, 0, 0]
         self.startBotParams = nil
@@ -618,6 +624,10 @@ open class PipecatClient {
             }
         }
     }
+
+    /// The node the bot's conversation flow is in, from its latest `flow-node-entered` message (RTVI 2.4.0+):
+    /// `nil` before the first, for a bot without a flow, and once disconnected.
+    public private(set) var flowNode: FlowNodeEnteredData?
 
     /// The current connection state of the transport layer.
     public var state: TransportState {

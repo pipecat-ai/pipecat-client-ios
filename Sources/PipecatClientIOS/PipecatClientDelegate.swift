@@ -249,6 +249,11 @@ public protocol PipecatClientDelegate: AnyObject {
     /// Invoked with text the bot's TTS speaks, as it speaks it (RTVI 2.2.0+). The bot sends it only when
     /// enabled, with Pipecat's `tts_raw_text_enabled` setting.
     func onTtsRawText(data: TTSRawText)
+
+    /// Invoked each time the bot's conversation flow, built with Pipecat Flows, enters a node (RTVI 2.4.0+),
+    /// including its first node and a node it enters again, before the bot responds in that node.
+    /// `PipecatClient.flowNode` keeps the latest.
+    func onFlowNodeEntered(data: FlowNodeEnteredData)
 }
 
 extension PipecatClientDelegate {
@@ -349,4 +354,5 @@ extension PipecatClientDelegate {
     public func onSttRawText(data: STTRawTextData) {}
     public func onLlmRawText(data: LLMRawText) {}
     public func onTtsRawText(data: TTSRawText) {}
+    public func onFlowNodeEntered(data: FlowNodeEnteredData) {}
 }
